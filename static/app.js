@@ -2,7 +2,9 @@
   const STORAGE_KEY = "animation-pipeline-settings";
 
   const state = {
+    runId: null,
     uploadedFile: null,
+    sourceAnalysis: null,
     style: null,
     aspectRatio: "1:1",
     imageModel: null,
@@ -18,6 +20,7 @@
     config: null,
     editingStep1: false,
     editingStep3: false,
+    activeStage: "source",
   };
 
   const $ = (sel) => document.querySelector(sel);
@@ -73,6 +76,30 @@
     if (selectedValue && items[selectedValue] !== undefined) {
       el.value = selectedValue;
     }
+  }
+
+  function setStage(stage, status = "active") {
+    state.activeStage = stage;
+    $$("#stageList .stage-item").forEach((item) => {
+      const isCurrent = item.dataset.stage === stage;
+      item.classList.toggle("active", isCurrent);
+      if (isCurrent && status === "complete") item.classList.add("complete");
+    });
+  }
+
+  function completeStage(stage) {
+    const item = $(`#stageList .stage-item[data-stage="${stage}"]`);
+    if (item) item.classList.add("complete");
+  }
+
+  function resetDownstream(fromStage) {
+    const order = ["analysis", "style", "reference", "motion", "video"];
+    const start = order.indexOf(fromStage);
+    if (start < 0) return;
+    order.slice(start).forEach((stage) => {
+      const item = $(`#stageList .stage-item[data-stage="${stage}"]`);
+      if (item) item.classList.remove("complete", "active");
+    });
   }
 
   // ── Button groups ──
@@ -131,6 +158,8 @@
       btn.textContent = "Save";
       state[stateKey] = true;
     } else {
+      if (stateKey === "editingStep1") state.enhancedPrompt = ta.value;
+      if (stateKey === "editingStep3") state.videoPrompt = ta.value;
       view.innerHTML = renderMarkdown(ta.value);
       view.classList.remove("hidden");
       ta.classList.add("hidden");
@@ -284,12 +313,20 @@
       const data = await fetch("/api/upload", { method: "POST", body: formData }).then((r) => r.json());
       if (data.error) throw new Error(data.error);
 
+      state.runId = data.run_id;
       state.uploadedFile = data.filename;
+      state.sourceAnalysis = null;
+      state.enhancedPrompt = null;
+      state.refImage = null;
+      state.videoPrompt = null;
       const preview = $("#previewImage");
       preview.src = data.url;
       preview.classList.remove("hidden");
       $("#uploadPlaceholder").classList.add("hidden");
       $("#startBtn").disabled = false;
+      $("#runBadge").textContent = `Run ${data.run_id.slice(0, 8)}`;
+      setStage("source");
+      resetDownstream("analysis");
 
       log(`Image uploaded: ${data.width}x${data.height}`, "success");
     } catch (e) {
@@ -367,22 +404,66 @@
     state.videoResolution = getGroupValue("resolutionGroup") || "1080p";
   }
 
+  async function step0_AnalyzeSource() {
+    captureConfig();
+    resetDownstream("analysis");
+    setStage("analysis");
+    showSection("#analysisSection");
+    setLoading("#analysisLoading", true);
+    hideSection("#analysisResult");
+
+    log(`Stage 2: Analyzing source with ${state.promptModel}...`);
+
+    try {
+      const data = await api("/api/analyze-source", {
+        method: "POST",
+        body: JSON.stringify({
+          run_id: state.runId,
+          filename: state.uploadedFile,
+          user_prompt: $("#userPrompt").value,
+          model: state.promptModel,
+        }),
+      });
+
+      if (data.error) throw new Error(data.error);
+
+      state.sourceAnalysis = data.analysis;
+      $("#sourceAnalysisView").innerHTML = renderMarkdown(data.analysis);
+      setLoading("#analysisLoading", false);
+      showSection("#analysisResult");
+      completeStage("analysis");
+      log("Stage 2: Source analysis ready", "success");
+
+      if (state.autoConfirm) {
+        log("Auto-run: accepting source analysis", "info");
+        setTimeout(() => step1_EnhancePrompt(), 300);
+      }
+    } catch (e) {
+      setLoading("#analysisLoading", false);
+      log("Stage 2 failed: " + e.message, "error");
+    }
+  }
+
   async function step1_EnhancePrompt() {
     captureConfig();
+    resetDownstream("style");
+    setStage("style");
     showSection("#step1Section");
     setLoading("#step1Loading", true);
     hideSection("#step1Result");
 
-    log(`Step 1: Enhancing prompt with ${state.promptModel} (${state.style})...`);
+    log(`Stage 3: Building style prompt with ${state.promptModel} (${state.style})...`);
 
     try {
       const data = await api("/api/enhance-prompt", {
         method: "POST",
         body: JSON.stringify({
+          run_id: state.runId,
           filename: state.uploadedFile,
           style: state.style,
           user_prompt: $("#userPrompt").value,
           model: state.promptModel,
+          source_analysis: state.sourceAnalysis,
         }),
       });
 
@@ -392,30 +473,34 @@
       setPromptView("#enhancedPromptView", "#enhancedPrompt", data.prompt, "editingStep1");
       setLoading("#step1Loading", false);
       showSection("#step1Result");
+      completeStage("style");
 
-      log("Step 1: Prompt enhanced", "success");
+      log("Stage 3: Style prompt ready", "success");
 
       if (state.autoConfirm) {
-        log("Auto-confirm: accepting prompt", "info");
+        log("Auto-run: accepting style prompt", "info");
         setTimeout(() => step2_GenerateImage(), 300);
       }
     } catch (e) {
       setLoading("#step1Loading", false);
-      log("Step 1 failed: " + e.message, "error");
+      log("Stage 3 failed: " + e.message, "error");
     }
   }
 
   async function step2_GenerateImage() {
+    resetDownstream("reference");
+    setStage("reference");
     showSection("#step2Section");
     setLoading("#step2Loading", true);
     hideSection("#step2Result");
 
-    log(`Step 2: Generating image with ${state.imageModel} (${state.aspectRatio})...`);
+    log(`Stage 4: Generating reference with ${state.imageModel} (${state.aspectRatio})...`);
 
     try {
       const data = await api("/api/generate-image", {
         method: "POST",
         body: JSON.stringify({
+          run_id: state.runId,
           prompt: state.enhancedPrompt,
           model: state.imageModel,
           aspect_ratio: state.aspectRatio,
@@ -429,32 +514,44 @@
       $("#step2ModelBadge").textContent = state.imageModel.split("/").pop();
       setLoading("#step2Loading", false);
       showSection("#step2Result");
+      completeStage("reference");
 
-      log("Step 2: Reference image generated", "success");
+      log("Stage 4: Reference image ready", "success");
 
       if (state.autoConfirm) {
-        log("Auto-confirm: accepting image", "info");
+        log("Auto-run: accepting reference image", "info");
         setTimeout(() => step3_GenerateVideoPrompt(), 300);
       }
     } catch (e) {
       setLoading("#step2Loading", false);
-      log("Step 2 failed: " + e.message, "error");
+      log("Stage 4 failed: " + e.message, "error");
     }
   }
 
   async function step3_GenerateVideoPrompt() {
+    resetDownstream("motion");
+    setStage("motion");
     showSection("#step3Section");
     setLoading("#step3Loading", true);
     hideSection("#step3Result");
 
-    log("Step 3: Generating video prompt...");
+    log("Stage 5: Building motion plan from accepted artifacts...");
 
     try {
       const data = await api("/api/generate-video-prompt", {
         method: "POST",
         body: JSON.stringify({
+          run_id: state.runId,
           ref_image_filename: state.refImage,
           style: state.style,
+          user_prompt: $("#userPrompt").value,
+          source_analysis: state.sourceAnalysis,
+          enhanced_prompt: state.enhancedPrompt,
+          duration: state.videoDuration,
+          resolution: state.videoResolution,
+          aspect_ratio: state.videoAspectRatio,
+          video_model: state.videoModel,
+          model: state.promptModel,
         }),
       });
 
@@ -464,23 +561,27 @@
       setPromptView("#videoPromptView", "#videoPrompt", data.video_prompt, "editingStep3");
       setLoading("#step3Loading", false);
       showSection("#step3Result");
+      completeStage("motion");
 
-      log("Step 3: Video prompt generated", "success");
+      log("Stage 5: Motion plan ready", "success");
 
       if (state.autoConfirm) {
-        log("Auto-confirm: proceeding to video generation", "info");
-        setTimeout(() => step4_GenerateVideo(), 300);
+        log("Auto-run: reviewing render settings", "info");
+        setTimeout(() => {
+          step4_ShowVideoSummary();
+          step4_GenerateVideo();
+        }, 300);
       }
     } catch (e) {
       setLoading("#step3Loading", false);
-      log("Step 3 failed: " + e.message, "error");
+      log("Stage 5 failed: " + e.message, "error");
     }
   }
 
-  async function step4_GenerateVideo() {
+  function step4_ShowVideoSummary() {
+    setStage("video");
     showSection("#step4Section");
 
-    // Show summary of what will be generated
     const summary = $("#videoSummary");
     summary.innerHTML = `
       <strong>Model:</strong> ${state.videoModel} &nbsp;|&nbsp;
@@ -489,8 +590,13 @@
       <strong>Aspect:</strong> ${state.videoAspectRatio}
     `;
     $("#step4ModelBadge").textContent = state.videoModel.split("/").pop();
+    log("Stage 6: Render settings ready", "success");
+  }
 
-    log(`Step 4: Submitting video job (${state.videoDuration}s, ${state.videoResolution}, ${state.videoAspectRatio})...`);
+  async function step4_GenerateVideo() {
+    step4_ShowVideoSummary();
+
+    log(`Stage 6: Submitting video job (${state.videoDuration}s, ${state.videoResolution}, ${state.videoAspectRatio})...`);
 
     $("#generateVideoBtn").disabled = true;
     setLoading("#step4Loading", true);
@@ -502,6 +608,7 @@
       const data = await api("/api/generate-video", {
         method: "POST",
         body: JSON.stringify({
+          run_id: state.runId,
           video_prompt: state.videoPrompt,
           ref_image_filename: state.refImage,
           duration: state.videoDuration,
@@ -514,13 +621,13 @@
       if (data.error) throw new Error(data.error);
 
       const jobId = data.job_id;
-      log(`Step 4: Job submitted (${jobId})`, "success");
+      log(`Stage 6: Job submitted (${jobId})`, "success");
 
       pollVideo(jobId);
     } catch (e) {
       setLoading("#step4Loading", false);
       $("#generateVideoBtn").disabled = false;
-      log("Step 4 failed: " + e.message, "error");
+      log("Stage 6 failed: " + e.message, "error");
     }
   }
 
@@ -544,7 +651,8 @@
           $("#downloadVideoBtn").href = data.video_url;
           setLoading("#step4Loading", false);
           showSection("#step4Result");
-          log("Step 4: Video completed!", "success");
+          completeStage("video");
+          log("Stage 6: Video completed", "success");
         }
 
         evtSource.close();
@@ -557,7 +665,7 @@
       } else if (data.status === "failed" || data.status === "cancelled" || data.status === "expired" || data.status === "timeout") {
         setLoading("#step4Loading", false);
         $("#generateVideoBtn").disabled = false;
-        log(`Step 4: Video ${data.status}: ${data.error || ""}`, "error");
+        log(`Stage 6: Video ${data.status}: ${data.error || ""}`, "error");
         evtSource.close();
       } else {
         progress = Math.min(progress + 3, 90);
@@ -571,7 +679,7 @@
       setTimeout(() => {
         setLoading("#step4Loading", false);
         $("#generateVideoBtn").disabled = false;
-        log("Step 4: Connection lost, retrying...", "error");
+        log("Stage 6: Connection lost", "error");
         evtSource.close();
       }, 3000);
     };
@@ -583,8 +691,11 @@
     // Start pipeline
     $("#startBtn").addEventListener("click", () => {
       if (!state.uploadedFile) return;
-      step1_EnhancePrompt();
+      step0_AnalyzeSource();
     });
+
+    $("#confirmAnalysisBtn").addEventListener("click", () => step1_EnhancePrompt());
+    $("#regenAnalysisBtn").addEventListener("click", () => step0_AnalyzeSource());
 
     // Step 1
     $("#confirmPromptBtn").addEventListener("click", () => {
@@ -603,7 +714,7 @@
     // Step 3
     $("#confirmVideoPromptBtn").addEventListener("click", () => {
       state.videoPrompt = state.editingStep3 ? $("#videoPrompt").value : state.videoPrompt;
-      step4_GenerateVideo();
+      step4_ShowVideoSummary();
     });
     $("#editVideoPromptBtn").addEventListener("click", () => {
       toggleEdit("#videoPromptView", "#videoPrompt", "#editVideoPromptBtn", "editingStep3");

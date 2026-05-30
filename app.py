@@ -3,7 +3,6 @@ import json
 import time
 import base64
 import uuid
-import threading
 from pathlib import Path
 from flask import Flask, render_template, request, jsonify, Response, send_from_directory
 from PIL import Image
@@ -268,8 +267,43 @@ def download_video(job_id: str, output_path: str) -> str:
     return output_path
 
 
-# Store active SSE streams
-active_streams = {}
+RUNS = {}
+
+
+def make_run(filename: str) -> dict:
+    run_id = uuid.uuid4().hex
+    run = {
+        "id": run_id,
+        "created_at": time.time(),
+        "source": {"filename": filename},
+        "artifacts": {},
+        "config": {},
+        "status": "source",
+    }
+    RUNS[run_id] = run
+    return run
+
+
+def get_run(run_id: str) -> dict | None:
+    return RUNS.get(run_id)
+
+
+def update_run_artifact(run_id: str | None, key: str, value):
+    if not run_id:
+        return
+    run = get_run(run_id)
+    if run:
+        run["artifacts"][key] = value
+        run["updated_at"] = time.time()
+
+
+def update_run_config(run_id: str | None, config: dict):
+    if not run_id:
+        return
+    run = get_run(run_id)
+    if run:
+        run["config"].update(config or {})
+        run["updated_at"] = time.time()
 
 
 @app.route("/")
@@ -306,7 +340,10 @@ def upload_image():
     img = Image.open(filepath)
     width, height = img.size
 
+    run = make_run(filename)
+
     return jsonify({
+        "run_id": run["id"],
         "filename": filename,
         "url": f"/uploads/{filename}",
         "width": width,
@@ -315,13 +352,65 @@ def upload_image():
     })
 
 
+@app.route("/api/run/<run_id>", methods=["GET"])
+def get_pipeline_run(run_id):
+    run = get_run(run_id)
+    if not run:
+        return jsonify({"error": "Run not found"}), 404
+    return jsonify(run)
+
+
+@app.route("/api/analyze-source", methods=["POST"])
+def analyze_source():
+    data = request.json
+    run_id = data.get("run_id")
+    image_path = Path(app.config["UPLOAD_FOLDER"]) / data["filename"]
+    user_prompt = data.get("user_prompt", "")
+    prompt_model = data.get("model", "mimo-v2-omni")
+
+    if not image_path.exists():
+        return jsonify({"error": "Image not found"}), 404
+
+    img_b64 = image_to_base64(str(image_path))
+    mime = get_mime_type(str(image_path))
+
+    system_msg = (
+        "Analyze the source image for an animation pipeline. Return a compact but useful source brief with these sections: "
+        "Subject identity anchors, scene and composition, colors and lighting, background and props, constraints to preserve, "
+        "and animation opportunities. Do not invent facts outside the image. Output markdown with short headings."
+    )
+    if user_prompt:
+        system_msg += f"\n\nUser creative intent: {user_prompt}"
+
+    messages = [
+        {"role": "system", "content": system_msg},
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Create the source analysis brief for this image."},
+                {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{img_b64}"}},
+            ],
+        },
+    ]
+
+    try:
+        result = call_opencode_chat(messages, model=prompt_model)
+        update_run_artifact(run_id, "source_analysis", result)
+        update_run_config(run_id, {"user_prompt": user_prompt, "prompt_model": prompt_model})
+        return jsonify({"analysis": result, "run_id": run_id})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
 @app.route("/api/enhance-prompt", methods=["POST"])
 def enhance_prompt():
     data = request.json
+    run_id = data.get("run_id")
     image_path = Path(app.config["UPLOAD_FOLDER"]) / data["filename"]
     style_key = data["style"]
     user_prompt = data.get("user_prompt", "")
     prompt_model = data.get("model", "mimo-v2-omni")
+    source_analysis = data.get("source_analysis", "")
 
     if not image_path.exists():
         return jsonify({"error": "Image not found"}), 404
@@ -333,9 +422,14 @@ def enhance_prompt():
     img_b64 = image_to_base64(str(image_path))
     mime = get_mime_type(str(image_path))
 
-    system_msg = style["enhance"]
+    system_msg = (
+        style["enhance"]
+        + "\n\nUse the source analysis and user intent as continuity constraints. Preserve identity anchors and composition unless the user asks otherwise."
+    )
     if user_prompt:
         system_msg += f"\n\nAdditional context from user: {user_prompt}"
+    if source_analysis:
+        system_msg += f"\n\nSource analysis to preserve:\n{source_analysis}"
 
     messages = [
         {"role": "system", "content": system_msg},
@@ -350,6 +444,8 @@ def enhance_prompt():
 
     try:
         result = call_opencode_chat(messages, model=prompt_model)
+        update_run_artifact(run_id, "style_prompt", result)
+        update_run_config(run_id, {"style": style_key, "prompt_model": prompt_model})
         return jsonify({"prompt": result, "style": style_key, "style_name": style["name"]})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -358,6 +454,7 @@ def enhance_prompt():
 @app.route("/api/generate-image", methods=["POST"])
 def generate_image():
     data = request.json
+    run_id = data.get("run_id")
     prompt = data["prompt"]
     model = data.get("model", "openai/gpt-5-image")
     aspect_ratio = data.get("aspect_ratio", "1:1")
@@ -396,6 +493,9 @@ def generate_image():
 
         text_content = content.get("content", "")
 
+        update_run_artifact(run_id, "reference_image", {"filename": filename, "url": f"/outputs/{filename}", "model": model})
+        update_run_config(run_id, {"image_model": model, "image_aspect_ratio": aspect_ratio})
+
         return jsonify({
             "filename": filename,
             "url": f"/outputs/{filename}",
@@ -409,8 +509,17 @@ def generate_image():
 @app.route("/api/generate-video-prompt", methods=["POST"])
 def generate_video_prompt():
     data = request.json
+    run_id = data.get("run_id")
     ref_image_filename = data["ref_image_filename"]
     style_key = data["style"]
+    user_prompt = data.get("user_prompt", "")
+    source_analysis = data.get("source_analysis", "")
+    enhanced_prompt = data.get("enhanced_prompt", "")
+    duration = data.get("duration", 8)
+    resolution = data.get("resolution", "1080p")
+    aspect_ratio = data.get("aspect_ratio", "16:9")
+    video_model = data.get("video_model", "google/veo-3.1-fast")
+    prompt_model = data.get("model", "mimo-v2-omni")
 
     ref_path = Path(app.config["OUTPUT_FOLDER"]) / ref_image_filename
     if not ref_path.exists():
@@ -423,19 +532,42 @@ def generate_video_prompt():
     img_b64 = image_to_base64(str(ref_path))
     mime = get_mime_type(str(ref_path))
 
+    system_msg = (
+        style["video"]
+        + "\n\nBuild a motion plan for the accepted reference image using all accepted upstream artifacts. "
+        "Return only a production-ready video prompt, but organize it with concise markdown sections: "
+        "Continuity, Subject motion, Camera, Environment motion, Timing, and Avoid. "
+        "The plan must fit the requested duration, aspect ratio, resolution, and video model."
+    )
+
+    context = (
+        f"User intent: {user_prompt or 'None'}\n\n"
+        f"Source analysis:\n{source_analysis or 'Not provided'}\n\n"
+        f"Accepted style prompt:\n{enhanced_prompt or 'Not provided'}\n\n"
+        f"Video settings: duration={duration}s, resolution={resolution}, aspect_ratio={aspect_ratio}, model={video_model}"
+    )
+
     messages = [
-        {"role": "system", "content": style["video"]},
+        {"role": "system", "content": system_msg},
         {
             "role": "user",
             "content": [
-                {"type": "text", "text": "Analyze this reference image and create a video generation prompt."},
+                {"type": "text", "text": f"Create the final motion plan from this context and reference image.\n\n{context}"},
                 {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{img_b64}"}},
             ],
         },
     ]
 
     try:
-        result = call_opencode_chat(messages, model="mimo-v2-omni")
+        result = call_opencode_chat(messages, model=prompt_model)
+        update_run_artifact(run_id, "motion_plan", result)
+        update_run_config(run_id, {
+            "duration": duration,
+            "resolution": resolution,
+            "video_aspect_ratio": aspect_ratio,
+            "video_model": video_model,
+            "prompt_model": prompt_model,
+        })
         return jsonify({"video_prompt": result, "style": style_key})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -444,6 +576,7 @@ def generate_video_prompt():
 @app.route("/api/generate-video", methods=["POST"])
 def generate_video():
     data = request.json
+    run_id = data.get("run_id")
     video_prompt = data["video_prompt"]
     ref_image_filename = data["ref_image_filename"]
     duration = data.get("duration", 8)
@@ -463,6 +596,13 @@ def generate_video():
         if not job_id:
             return jsonify({"error": "No job ID returned", "raw": job}), 500
 
+        update_run_artifact(run_id, "video_job", {"job_id": job_id, "model": model})
+        update_run_config(run_id, {
+            "duration": duration,
+            "resolution": resolution,
+            "video_aspect_ratio": aspect_ratio,
+            "video_model": model,
+        })
         return jsonify({"job_id": job_id, "status": "submitted"})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
