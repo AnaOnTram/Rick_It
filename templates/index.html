@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Animation Pipeline</title>
+    <link rel="stylesheet" href="/static/style.css">
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+</head>
+<body>
+    <div class="app">
+        <header class="header">
+            <h1>Animation Pipeline</h1>
+            <div class="header-actions">
+                <label class="auto-confirm-toggle">
+                    <input type="checkbox" id="autoConfirm">
+                    <span>Auto-confirm</span>
+                </label>
+                <button class="btn btn-ghost" id="settingsBtn">Settings</button>
+            </div>
+        </header>
+
+        <main class="main">
+            <!-- Upload & Config Section -->
+            <section class="card upload-section" id="uploadSection">
+                <div class="card-header">
+                    <h2>Upload & Configure</h2>
+                    <span class="step-badge">Start</span>
+                </div>
+                <div class="upload-area" id="dropZone">
+                    <div class="upload-placeholder" id="uploadPlaceholder">
+                        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                            <polyline points="17 8 12 3 7 8"/>
+                            <line x1="12" y1="3" x2="12" y2="15"/>
+                        </svg>
+                        <p>Drop image here or click to upload</p>
+                        <span class="upload-hint">PNG, JPG, WebP up to 50MB</span>
+                    </div>
+                    <img id="previewImage" class="preview-image hidden" alt="Preview">
+                    <input type="file" id="fileInput" accept="image/*" hidden>
+                </div>
+
+                <!-- Image config -->
+                <div class="config-section">
+                    <h3 class="config-heading">Image Settings</h3>
+                    <div class="upload-controls">
+                        <div class="control-group">
+                            <label>Animation Style</label>
+                            <select id="styleSelect"></select>
+                        </div>
+                        <div class="control-group">
+                            <label>Image Aspect Ratio</label>
+                            <div class="btn-group" id="aspectRatioGroup">
+                                <button class="btn btn-option active" data-value="1:1">1:1</button>
+                                <button class="btn btn-option" data-value="16:9">16:9</button>
+                                <button class="btn btn-option" data-value="9:16">9:16</button>
+                                <button class="btn btn-option" data-value="4:3">4:3</button>
+                                <button class="btn btn-option" data-value="3:4">3:4</button>
+                            </div>
+                        </div>
+                        <div class="control-group">
+                            <label>Image Model</label>
+                            <select id="imageModel"></select>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Video config -->
+                <div class="config-section">
+                    <h3 class="config-heading">Video Settings</h3>
+                    <div class="upload-controls">
+                        <div class="control-group">
+                            <label>Duration</label>
+                            <div class="btn-group" id="durationGroup">
+                                <button class="btn btn-option" data-value="4">4s</button>
+                                <button class="btn btn-option" data-value="6">6s</button>
+                                <button class="btn btn-option active" data-value="8">8s</button>
+                            </div>
+                        </div>
+                        <div class="control-group">
+                            <label>Resolution</label>
+                            <div class="btn-group" id="resolutionGroup">
+                                <button class="btn btn-option" data-value="720p">720p</button>
+                                <button class="btn btn-option active" data-value="1080p">1080p</button>
+                            </div>
+                        </div>
+                        <div class="control-group">
+                            <label>Video Aspect Ratio</label>
+                            <div class="btn-group" id="videoAspectGroup">
+                                <button class="btn btn-option active" data-value="16:9">16:9</button>
+                                <button class="btn btn-option" data-value="9:16">9:16</button>
+                                <button class="btn btn-option" data-value="1:1">1:1</button>
+                            </div>
+                        </div>
+                        <div class="control-group">
+                            <label>Video Model</label>
+                            <select id="videoModel"></select>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="upload-controls">
+                    <div class="control-group" style="min-width:100%">
+                        <label>Additional Context (optional)</label>
+                        <input type="text" id="userPrompt" placeholder="e.g., make it look more dramatic, add a sunset background...">
+                    </div>
+                </div>
+                <button class="btn btn-primary" id="startBtn" disabled>Start Pipeline</button>
+            </section>
+
+            <!-- Step 1: Enhanced Prompt -->
+            <section class="card step-section hidden" id="step1Section">
+                <div class="card-header">
+                    <h2>Step 1: Enhanced Prompt</h2>
+                    <span class="step-badge">Mimo-V2-Omni</span>
+                </div>
+                <div class="step-content">
+                    <div class="loading-state" id="step1Loading">
+                        <div class="spinner"></div>
+                        <span>Analyzing image with Mimo-V2-Omni...</span>
+                    </div>
+                    <div class="result-state hidden" id="step1Result">
+                        <div id="enhancedPromptView" class="markdown-view"></div>
+                        <textarea id="enhancedPrompt" rows="6" class="hidden"></textarea>
+                        <div class="step-actions">
+                            <button class="btn btn-primary" id="confirmPromptBtn">Confirm</button>
+                            <button class="btn btn-ghost" id="editPromptBtn">Edit</button>
+                            <button class="btn btn-ghost" id="regenPromptBtn">Regenerate</button>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Step 2: Reference Image -->
+            <section class="card step-section hidden" id="step2Section">
+                <div class="card-header">
+                    <h2>Step 2: Reference Image</h2>
+                    <span class="step-badge" id="step2ModelBadge">Image Gen</span>
+                </div>
+                <div class="step-content">
+                    <div class="loading-state hidden" id="step2Loading">
+                        <div class="spinner"></div>
+                        <span>Generating reference image...</span>
+                    </div>
+                    <div class="result-state hidden" id="step2Result">
+                        <img id="refImage" class="result-image" alt="Generated reference">
+                        <div class="step-actions">
+                            <button class="btn btn-primary" id="confirmImageBtn">Use This Image</button>
+                            <button class="btn btn-ghost" id="regenImageBtn">Regenerate</button>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Step 3: Video Prompt -->
+            <section class="card step-section hidden" id="step3Section">
+                <div class="card-header">
+                    <h2>Step 3: Video Prompt</h2>
+                    <span class="step-badge">Mimo-V2-Omni</span>
+                </div>
+                <div class="step-content">
+                    <div class="loading-state hidden" id="step3Loading">
+                        <div class="spinner"></div>
+                        <span>Generating video prompt...</span>
+                    </div>
+                    <div class="result-state hidden" id="step3Result">
+                        <div id="videoPromptView" class="markdown-view"></div>
+                        <textarea id="videoPrompt" rows="6" class="hidden"></textarea>
+                        <div class="step-actions">
+                            <button class="btn btn-primary" id="confirmVideoPromptBtn">Confirm & Generate Video</button>
+                            <button class="btn btn-ghost" id="editVideoPromptBtn">Edit</button>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Step 4: Video Generation -->
+            <section class="card step-section hidden" id="step4Section">
+                <div class="card-header">
+                    <h2>Step 4: Video Generation</h2>
+                    <span class="step-badge" id="step4ModelBadge">Veo 3.1 Fast</span>
+                </div>
+                <div class="step-content">
+                    <div class="video-summary" id="videoSummary"></div>
+                    <button class="btn btn-primary btn-large" id="generateVideoBtn">Generate Video</button>
+                    <div class="loading-state hidden" id="step4Loading">
+                        <div class="progress-bar">
+                            <div class="progress-fill" id="videoProgress"></div>
+                        </div>
+                        <span id="videoStatus">Submitting video job...</span>
+                    </div>
+                    <div class="result-state hidden" id="step4Result">
+                        <video id="videoPlayer" class="video-player" controls></video>
+                        <div class="step-actions">
+                            <a id="downloadVideoBtn" class="btn btn-primary" download>Download Video</a>
+                            <button class="btn btn-ghost" id="regenVideoBtn">Regenerate</button>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- API Log -->
+            <section class="card log-section" id="logSection">
+                <div class="card-header">
+                    <h2>Pipeline Log</h2>
+                    <button class="btn btn-ghost btn-sm" id="clearLogBtn">Clear</button>
+                </div>
+                <div class="log-entries" id="logEntries"></div>
+            </section>
+        </main>
+
+        <!-- Settings Modal -->
+        <div class="modal-overlay hidden" id="settingsModal">
+            <div class="modal modal-wide">
+                <div class="modal-header">
+                    <h3>Settings</h3>
+                    <button class="btn btn-ghost btn-sm" id="closeSettingsBtn">&times;</button>
+                </div>
+                <div class="modal-body">
+                    <h4 class="settings-section-title">API Keys</h4>
+                    <div class="form-group">
+                        <label>OpenCode Go API Key</label>
+                        <input type="password" id="opencodeKey" placeholder="For Mimo-V2-Omni prompt enhancement">
+                        <span class="form-hint">Get from <a href="https://opencode.ai/auth" target="_blank">opencode.ai/auth</a></span>
+                    </div>
+                    <div class="form-group">
+                        <label>OpenRouter API Key</label>
+                        <input type="password" id="openrouterKey" placeholder="For image & video generation">
+                        <span class="form-hint">Get from <a href="https://openrouter.ai/keys" target="_blank">openrouter.ai/keys</a></span>
+                    </div>
+                    <div class="key-status" id="keyStatus"></div>
+
+                    <h4 class="settings-section-title">Default Models</h4>
+                    <div class="settings-grid">
+                        <div class="form-group">
+                            <label>Prompt Enhancement Model</label>
+                            <select id="defaultPromptModel">
+                                <option value="mimo-v2-omni">Mimo-V2-Omni</option>
+                                <option value="mimo-v2.5-pro">Mimo-V2.5-Pro</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label>Image Generation Model</label>
+                            <select id="defaultImageModel"></select>
+                        </div>
+                        <div class="form-group">
+                            <label>Video Generation Model</label>
+                            <select id="defaultVideoModel"></select>
+                        </div>
+                    </div>
+
+                    <h4 class="settings-section-title">Default Style & Ratios</h4>
+                    <div class="settings-grid">
+                        <div class="form-group">
+                            <label>Animation Style</label>
+                            <select id="defaultStyle"></select>
+                        </div>
+                        <div class="form-group">
+                            <label>Image Aspect Ratio</label>
+                            <select id="defaultAspectRatio">
+                                <option value="1:1">1:1</option>
+                                <option value="16:9">16:9</option>
+                                <option value="9:16">9:16</option>
+                                <option value="4:3">4:3</option>
+                                <option value="3:4">3:4</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label>Video Aspect Ratio</label>
+                            <select id="defaultVideoAspect">
+                                <option value="16:9">16:9</option>
+                                <option value="9:16">9:16</option>
+                                <option value="1:1">1:1</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label>Video Duration</label>
+                            <select id="defaultDuration">
+                                <option value="4">4s</option>
+                                <option value="6">6s</option>
+                                <option value="8">8s</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label>Video Resolution</label>
+                            <select id="defaultResolution">
+                                <option value="720p">720p</option>
+                                <option value="1080p">1080p</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button class="btn btn-primary" id="saveSettingsBtn">Save</button>
+                    <button class="btn btn-ghost" id="cancelSettingsBtn">Cancel</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="/static/app.js"></script>
+</body>
+</html>
